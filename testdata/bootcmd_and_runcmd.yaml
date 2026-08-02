@@ -1,0 +1,7 @@
+#cloud-config
+bootcmd:
+- echo bootcmd runs on every boot
+- [cloud-init-per, once, mymkfs, mkfs, /dev/vdb]
+runcmd:
+- echo runcmd runs once per instance
+- [systemctl, restart, chronyd.service]

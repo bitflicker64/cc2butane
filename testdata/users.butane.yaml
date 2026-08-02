@@ -1,0 +1,35 @@
+variant: flatcar
+version: 1.1.0
+passwd:
+  users:
+    - name: capi
+      gecos: CAPI user
+      groups:
+        - sudo
+        - docker
+      home_dir: /home/capi
+      password_hash: $6$rounds=4096$abcdefghijkl$notARealPasswordHashValue
+      primary_group: capi
+      shell: /bin/bash
+      ssh_authorized_keys:
+        - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyNotReal capi@example
+    - name: ops
+      groups:
+        - wheel
+        - systemd-journal
+    - name: minimal
+storage:
+  files:
+    - path: /etc/sudoers.d/capi
+      mode: 0600
+      overwrite: true
+      contents:
+        inline: |
+          capi ALL=(ALL) NOPASSWD:ALL
+    - path: /etc/sudoers.d/ops
+      mode: 0600
+      overwrite: true
+      contents:
+        inline: |
+          ops ALL=(ALL) NOPASSWD:/usr/bin/systemctl
+          ops ALL=(ALL) NOPASSWD:/usr/bin/journalctl

@@ -1,0 +1,70 @@
+variant: flatcar
+version: 1.1.0
+storage:
+  files:
+    - path: /etc/cc2butane/bootcmd.sh
+      mode: 0700
+      overwrite: true
+      contents:
+        inline: |
+          #!/bin/sh
+          # Lowered from cloud-config "bootcmd".
+          # Failure mode: continue. Matches cloud-init: util.shellify emits no set -e,
+          # so a failing command does not stop the ones after it.
+
+          echo bootcmd runs on every boot
+          'cloud-init-per' 'once' 'mymkfs' 'mkfs' '/dev/vdb'
+    - path: /etc/cc2butane/runcmd.sh
+      mode: 0700
+      overwrite: true
+      contents:
+        inline: |
+          #!/bin/sh
+          # Lowered from cloud-config "runcmd".
+          # Failure mode: continue. Matches cloud-init: util.shellify emits no set -e,
+          # so a failing command does not stop the ones after it.
+          # Once-only marker. Created BEFORE the commands run, mirroring cloud-init:
+          # the semaphore is written before the module body executes and is not
+          # cleared when the body raises, so a failed run is not retried.
+          mkdir -p '/var/lib/cc2butane'
+          : > '/var/lib/cc2butane/runcmd.done'
+
+          echo runcmd runs once per instance
+          'systemctl' 'restart' 'chronyd.service'
+systemd:
+  units:
+    - name: cc2butane-bootcmd.service
+      enabled: true
+      contents: |
+        [Unit]
+        Description=Lowered cloud-config bootcmd
+        After=local-fs.target
+        Before=network-online.target
+
+        [Service]
+        Type=oneshot
+        RemainAfterExit=yes
+        ExecStart=/etc/cc2butane/bootcmd.sh
+        StandardOutput=journal+console
+
+        [Install]
+        WantedBy=multi-user.target
+    - name: cc2butane-runcmd.service
+      enabled: true
+      contents: |
+        [Unit]
+        Description=Lowered cloud-config runcmd
+        After=network-online.target
+        After=time-sync.target
+        Wants=network-online.target
+        After=cc2butane-bootcmd.service
+        ConditionPathExists=!/var/lib/cc2butane/runcmd.done
+
+        [Service]
+        Type=oneshot
+        RemainAfterExit=yes
+        ExecStart=/etc/cc2butane/runcmd.sh
+        StandardOutput=journal+console
+
+        [Install]
+        WantedBy=multi-user.target

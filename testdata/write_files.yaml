@@ -1,0 +1,20 @@
+#cloud-config
+write_files:
+- path: /etc/plain.conf
+  content: |
+    key = value
+- path: /etc/owned.conf
+  owner: core:core
+  permissions: '0600'
+  content: secret
+- path: /etc/user-only.conf
+  owner: core
+  content: owned by user, default group
+- path: /etc/appended.conf
+  append: true
+  content: |
+    an extra line
+- path: /etc/binary.bin
+  encoding: base64
+  permissions: '0640'
+  content: aGVsbG8gd29ybGQK

@@ -1,0 +1,6 @@
+#cloud-config
+runcmd:
+- echo plain string goes through verbatim > /etc/marker
+- [systemctl, enable, --now, docker.service]
+- [echo, "it's quoted", "two words"]
+- mkdir -p /opt/thing && chown core:core /opt/thing

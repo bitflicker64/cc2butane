@@ -1,0 +1,36 @@
+variant: flatcar
+version: 1.1.0
+storage:
+  files:
+    - path: /etc/plain.conf
+      mode: 0644
+      overwrite: true
+      contents:
+        inline: |
+          key = value
+    - path: /etc/owned.conf
+      mode: 0600
+      user:
+        name: core
+      group:
+        name: core
+      overwrite: true
+      contents:
+        inline: secret
+    - path: /etc/user-only.conf
+      mode: 0644
+      user:
+        name: core
+      overwrite: true
+      contents:
+        inline: owned by user, default group
+    - path: /etc/appended.conf
+      mode: 0644
+      append:
+        - inline: |
+            an extra line
+    - path: /etc/binary.bin
+      mode: 0640
+      overwrite: true
+      contents:
+        source: data:;base64,aGVsbG8gd29ybGQK

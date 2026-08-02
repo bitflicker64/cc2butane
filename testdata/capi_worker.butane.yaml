@@ -1,0 +1,103 @@
+variant: flatcar
+version: 1.1.0
+passwd:
+  users:
+    - name: capi
+      gecos: CAPI user
+      groups:
+        - sudo
+        - docker
+      home_dir: /home/capi
+      primary_group: capi
+      shell: /bin/bash
+      ssh_authorized_keys:
+        - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyNotReal capi@example
+storage:
+  files:
+    - path: /etc/kubernetes/pki/ca.crt
+      mode: 0640
+      user:
+        name: root
+      group:
+        name: root
+      overwrite: true
+      contents:
+        inline: |
+          -----BEGIN CERTIFICATE-----
+          TUlJQmtUQ0Ird0lKQU5vdGFSZWFsQ2VydGlmaWNhdGVBdEFsbA==
+          -----END CERTIFICATE-----
+    - path: /run/kubeadm/kubeadm-join-config.yaml
+      mode: 0640
+      user:
+        name: root
+      group:
+        name: root
+      overwrite: true
+      contents:
+        inline: |
+          ---
+          apiVersion: kubeadm.k8s.io/v1beta4
+          discovery:
+            bootstrapToken:
+              apiServerEndpoint: 10.0.0.1:6443
+              caCertHashes:
+              - sha256:0000000000000000000000000000000000000000000000000000000000000000
+              token: abcdef.0123456789abcdef
+          kind: JoinConfiguration
+          nodeRegistration:
+            kubeletExtraArgs:
+            - name: cloud-provider
+              value: external
+    - path: /run/cluster-api/placeholder
+      mode: 0640
+      user:
+        name: root
+      group:
+        name: root
+      overwrite: true
+      contents:
+        inline: This placeholder file is used to create the /run/cluster-api sub directory in a way that is compatible with both Linux and Windows (mkdir -p /run/cluster-api does not work with Windows)
+    - path: /etc/sudoers.d/capi
+      mode: 0600
+      overwrite: true
+      contents:
+        inline: |
+          capi ALL=(ALL) NOPASSWD:ALL
+    - path: /etc/cc2butane/runcmd.sh
+      mode: 0700
+      overwrite: true
+      contents:
+        inline: |
+          #!/bin/sh
+          # Lowered from cloud-config "runcmd".
+          # Failure mode: continue. Matches cloud-init: util.shellify emits no set -e,
+          # so a failing command does not stop the ones after it.
+          # Once-only marker. Created BEFORE the commands run, mirroring cloud-init:
+          # the semaphore is written before the module body executes and is not
+          # cleared when the body raises, so a failed run is not retried.
+          mkdir -p '/var/lib/cc2butane'
+          : > '/var/lib/cc2butane/runcmd.done'
+
+          echo pre-kubeadm
+          kubeadm join --config /run/kubeadm/kubeadm-join-config.yaml --v=5 && echo success > /run/cluster-api/bootstrap-success.complete
+          echo post-kubeadm
+systemd:
+  units:
+    - name: cc2butane-runcmd.service
+      enabled: true
+      contents: |
+        [Unit]
+        Description=Lowered cloud-config runcmd
+        After=network-online.target
+        After=time-sync.target
+        Wants=network-online.target
+        ConditionPathExists=!/var/lib/cc2butane/runcmd.done
+
+        [Service]
+        Type=oneshot
+        RemainAfterExit=yes
+        ExecStart=/etc/cc2butane/runcmd.sh
+        StandardOutput=journal+console
+
+        [Install]
+        WantedBy=multi-user.target
