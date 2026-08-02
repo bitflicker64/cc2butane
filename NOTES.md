@@ -187,25 +187,43 @@ checks the sentinel is there afterwards.
 ### Where the sentinel can live
 
 Ignition's files stage runs in the initramfs, against the future root mounted at
-`/sysroot`. From `dracut/30ignition/ignition-files.service` in ignition v2.26.0:
+`/sysroot`. Upstream that unit is `dracut/30ignition/ignition-files.service`.
+Flatcar does not ship the upstream dracut module. It carries its own copy in
+flatcar/bootengine as `dracut/53ignition/ignition-files.service`, with the same
+two lines that matter:
 
 ```
 ConditionPathExists=/etc/initrd-release
 ExecStart=/usr/bin/ignition --root=/sysroot --platform=${PLATFORM_ID} --stage=files
 ```
 
-A config entry for `/tmp/x` gets written to `/sysroot/tmp/x`, which is on the
-root filesystem. After the switch-root, systemd mounts a tmpfs over `/tmp` and
-over `/run`, and the file is shadowed. It is on disk and invisible to the
-running system. clc.go:24-27 reaches the same conclusion for `/tmp` in prose,
-saying it is not possible with Ignition.
+A config entry for `/run/x` is written to `/sysroot/run/x`, on the root
+filesystem. It is then invisible for the whole life of the booted system, and
+the reason is worth stating precisely, because "a tmpfs gets mounted later" is
+not quite it. systemd mounts a tmpfs on `/run` as PID 1 inside the initrd
+(`mount-setup.c`, `MNT_FATAL`), and `switch-root.c` carries that same mount onto
+the new root with `MS_BIND|MS_REC`, noting in a comment that mounts set up in
+`/run` are expected to be maintained. So the on-disk `/sysroot/run` content is
+shadowed from switch-root onward. There is no separate post-boot mount event.
 
-I went looking for a validation rule in Butane or Ignition that rejects these
-paths and there is not one. `TestIgnitionAcceptsTmpAndRunPaths` feeds
-`/tmp/marker` and `/run/cluster-api/placeholder` through the real Butane library
-and the real Ignition 3.4 parser. Both accept them with a completely empty
-report. Nothing in the toolchain warns you. That is why the converter emits its
-own warning for anything under `/tmp`, `/run` or `/var/run`.
+`/tmp` gets the same outcome by a different route, through systemd's
+`tmp.mount`, which ships statically enabled and which I could not find masked
+anywhere in Flatcar. That last step is absence-of-override reasoning rather than
+a mount table read off a booted node, so treat the `/tmp` half as less firm than
+the `/run` half.
+
+Ignition documents the hazard. `docs/operator-notes.md` has a section on making
+changes to `/proc`, `/sys`, `/dev`, `/tmp` or `/run` which says that at the time
+Ignition runs none of those paths are mounted, so writing to them will not have
+the desired effect. What is not documented is any enforcement.
+`TestIgnitionAcceptsTmpAndRunPaths` feeds `/tmp/marker` and
+`/run/cluster-api/placeholder` through the real Butane library and the real
+Ignition 3.4 parser, and both accept them with a completely empty report. I also
+checked `flatcar/container-linux-config-transpiler` v0.9.4, which is what
+Cluster API actually uses today rather than Butane, and it is equally silent.
+The hazard is written down, and nothing in any of the three toolchains will stop
+you walking into it. That is why the converter emits its own warning for
+anything under `/tmp`, `/run` or `/var/run`.
 
 The sentinel goes in `/var/lib/<prefix>/`, on the root filesystem. That is where
 cloud-init keeps its own semaphores too, via `paths.get_ipath("sem")`
@@ -319,12 +337,16 @@ directory, with `ExecStart` pointing at the real script paths so the check is
 not weakened, and runs `systemd-analyze verify` (systemd 255 on the test host).
 It comes back clean.
 
-I did not boot a Flatcar image. Runtime ordering, tmpfs shadowing of `/run` and
-`/tmp`, and the guard surviving a real reboot are all reasoned from the unit
-files and Ignition's dracut service plus `systemd-analyze verify`. None of it is
-observed on a booted machine. The `/tmp` conclusion has independent support from
-clc.go:24-27. The `/run` conclusion is me extending the same argument, and it is
-unverified.
+I did not boot a Flatcar image. Runtime ordering and the guard surviving a real
+reboot are reasoned from the unit files plus `systemd-analyze verify`, and are
+not observed on a booted machine.
+
+The `/run` shadowing is on firmer ground after a second pass: the mechanism is
+pinned to systemd's own source, `mount-setup.c` for the initrd tmpfs and
+`switch-root.c` for carrying it across, and Ignition's operator notes state the
+consequence directly. The `/tmp` half rests on `tmp.mount` being enabled by
+default and not masked in Flatcar, which is an absence-of-override argument. I
+have not read a mount table off a running node for either.
 
 ---
 
@@ -346,14 +368,24 @@ unverified.
 3. A realistic CAPI worker cloud-config cannot be lowered faithfully, for a
    reason that has nothing to do with commands. `node.go:22-31` writes
    `/run/kubeadm/kubeadm-join-config.yaml` and `/run/cluster-api/placeholder`,
-   and `node.go:35` writes the success marker into `/run/cluster-api/`. Those
-   are all on tmpfs. Ignition accepts the paths without complaint and the files
-   never appear. This is why clc.go exists as a special case instead of as a
-   `write_files` translation. It also means a general transpiler cannot replace
-   clc.go for CAPI's own output without relocating the `/run` paths, which
-   changes the kubeadm command line. `testdata/capi_worker.yaml` shows the
-   problem: conversion succeeds, and two of the three files it emits are
-   useless.
+   and `node.go:35` writes the success marker into `/run/cluster-api/`. Ignition
+   accepts those paths without complaint and the files never appear on the
+   booted system. A general transpiler therefore cannot reproduce CAPI's own
+   output without relocating the `/run` paths, which changes the kubeadm command
+   line. `testdata/capi_worker.yaml` shows it: conversion succeeds, and two of
+   the three files it emits are useless.
+
+   I first wrote that this is why clc.go exists as a special case. That is not
+   supported and I have removed it. clc.go passes user `WriteFiles` paths through
+   verbatim (clc.go:188) with no `/run` guard anywhere, and it uses `/run` itself
+   at clc.go:221 from the runtime script, which is fine because that runs after
+   boot. Its stated reason for putting things in `/etc` is one-shot semantics
+   (clc.go:22-24), not shadowing. A general CLC transpiler was impossible anyway,
+   since CLC has no equivalent of `runcmd` or `bootcmd`.
+
+   The live consequence is smaller but real: because clc.go passes user paths
+   through, a `/run/...` entry in a user's KubeadmConfig `files` list is accepted
+   by every tool in the chain and then silently vanishes at boot.
 
 4. `permissions` has a footgun that survives translation.
    `cc_write_files.decode_perms` (cc_write_files.py:120-138) parses a string as
@@ -366,8 +398,11 @@ unverified.
 
 5. Butane will not tell you when a config is nonsense. Every questionable thing
    I tried, `/tmp` paths and `/run` paths, translated to Ignition 3.4 with an
-   empty report. Validation catches schema errors and not semantic ones, which
-   is worth knowing before leaning on it.
+   empty report. So did `container-linux-config-transpiler` v0.9.4, which is the
+   one CAPI actually uses. Validation catches schema errors and not semantic
+   ones, which is worth knowing before leaning on it. The hazard itself is
+   documented in Ignition's `operator-notes.md`, so this is a gap between the
+   docs and the tooling rather than an unknown.
 
 ## Confirmed as the brief stated
 
